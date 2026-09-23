@@ -1,0 +1,80 @@
+#!/bin/sh
+# Switch the tmux theme, and persist the choice to tmux.conf so it survives a
+# server restart.
+#
+#   tmux-theme            print the active theme and the available ones
+#   tmux-theme retrobox   switch to that theme
+#   tmux-theme --cycle    switch to the next theme (bound to prefix + T)
+#
+# Themes are whatever .conf files exist in ~/.config/tmux/themes/. The nvim side
+# is switched separately, in ~/.config/nvim/lua/config/theme.lua.
+
+set -eu
+
+conf="$HOME/.config/tmux/tmux.conf"
+themes_dir="$HOME/.config/tmux/themes"
+
+themes() {
+	find "$themes_dir" -name '*.conf' -exec basename {} .conf \; | sort
+}
+
+current() {
+	# Ask the running server first; fall back to the file so this still answers
+	# correctly outside tmux.
+	if [ -n "${TMUX:-}" ] && tmux show-option -gqv @theme | grep -q .; then
+		tmux show-option -gqv @theme
+	else
+		sed -n 's/^set -g @theme "\(.*\)"$/\1/p' "$conf"
+	fi
+}
+
+next() {
+	# Wrap around: print the line after the current one, or the first line.
+	themes | awk -v cur="$(current)" '
+		{ all[NR] = $0; if ($0 == cur) found = NR }
+		END { print all[(found % NR) + 1] }
+	'
+}
+
+apply() {
+	theme="$1"
+
+	if [ ! -f "$themes_dir/$theme.conf" ]; then
+		echo "tmux-theme: no such theme: $theme" >&2
+		echo "available: $(themes | tr '\n' ' ')" >&2
+		exit 1
+	fi
+
+	# Persist first, so a server restart comes back to the same theme. Write to
+	# a temp file and move it into place rather than editing in situ, so an
+	# interrupted run cannot leave a truncated config.
+	tmp="$(mktemp)"
+	sed "s|^set -g @theme \".*\"$|set -g @theme \"$theme\"|" "$conf" >"$tmp"
+	mv "$tmp" "$conf"
+
+	# Then repaint any running server. Sourcing tmux.conf re-runs the %if, which
+	# picks up the option we just set.
+	if [ -n "${TMUX:-}" ] || tmux has-session 2>/dev/null; then
+		tmux set -g @theme "$theme"
+		tmux source-file "$conf"
+		tmux display-message "theme: $theme"
+	fi
+
+	echo "$theme"
+}
+
+case "${1:-}" in
+"")
+	echo "current: $(current)"
+	echo "available: $(themes | tr '\n' ' ')"
+	;;
+--cycle | -c)
+	apply "$(next)" >/dev/null
+	;;
+-h | --help)
+	sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+	;;
+*)
+	apply "$1"
+	;;
+esac
